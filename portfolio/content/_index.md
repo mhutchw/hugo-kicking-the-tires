@@ -8,3 +8,5 @@ This is my website
 
 This is a practice exercise. I hope it worked.
 
+
+Try the [jelly cube soft-body playground](/softbody/).

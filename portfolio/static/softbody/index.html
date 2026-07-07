@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Jelly Cube — 3D Soft-Body Playground</title>
+<style>
+  :root {
+    --accent: #34d399;
+    --panel-bg: rgba(13, 18, 28, 0.78);
+    --text: #e6edf3;
+    --text-dim: #8b98a9;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    background: radial-gradient(120% 120% at 50% 20%, #182030 0%, #0d1117 60%, #080b10 100%);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+  }
+  canvas#gl {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none; cursor: grab;
+  }
+  canvas#gl.dragging { cursor: grabbing; }
+  .panel {
+    position: fixed; top: 16px; left: 16px; z-index: 2;
+    width: 250px; padding: 16px 18px;
+    background: var(--panel-bg);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+    user-select: none;
+  }
+  .panel h1 {
+    font-size: 15px; font-weight: 650; letter-spacing: 0.02em;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .panel h1 .dot {
+    width: 10px; height: 10px; border-radius: 3px;
+    background: var(--accent);
+    box-shadow: 0 0 10px var(--accent);
+    display: inline-block;
+  }
+  .panel .sub { font-size: 11.5px; color: var(--text-dim); margin: 3px 0 14px; }
+  .row { margin-bottom: 13px; }
+  .row .lbl {
+    display: flex; justify-content: space-between;
+    font-size: 12px; color: var(--text-dim); margin-bottom: 5px;
+  }
+  .row .lbl b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 4px; border-radius: 2px;
+    background: rgba(255, 255, 255, 0.14); outline: none; cursor: pointer;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 15px; height: 15px; border-radius: 50%;
+    background: var(--accent); border: 2px solid #0d1117;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.6);
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 13px; height: 13px; border-radius: 50%;
+    background: var(--accent); border: 2px solid #0d1117;
+  }
+  .buttons { display: flex; gap: 8px; margin-top: 4px; }
+  .buttons button {
+    flex: 1; padding: 7px 0; font-size: 12.5px; font-weight: 600;
+    color: var(--text); background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px;
+    cursor: pointer; transition: background 0.15s;
+  }
+  .buttons button:hover { background: rgba(52, 211, 153, 0.18); border-color: rgba(52, 211, 153, 0.4); }
+  .buttons button:active { transform: translateY(1px); }
+  .hint {
+    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+    z-index: 2; font-size: 12px; color: var(--text-dim);
+    background: var(--panel-bg); padding: 7px 16px; border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    white-space: nowrap; pointer-events: none;
+  }
+  .err {
+    position: fixed; inset: 0; display: none; place-items: center;
+    z-index: 3; font-size: 15px; color: var(--text-dim); text-align: center; padding: 24px;
+  }
+  @media (max-width: 560px) {
+    .panel { width: calc(100% - 32px); }
+    .hint { font-size: 11px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="panel">
+  <h1><span class="dot"></span>Jelly Cube</h1>
+  <div class="sub">Verlet soft-body &middot; 216 particles &middot; 2600+ constraints</div>
+  <div class="row">
+    <div class="lbl"><span>Gravity</span><b id="gravVal"></b></div>
+    <input type="range" id="grav" min="0" max="40" step="0.5" value="16">
+  </div>
+  <div class="row">
+    <div class="lbl"><span>Stiffness</span><b id="stiffVal"></b></div>
+    <input type="range" id="stiff" min="1" max="100" step="1" value="55">
+  </div>
+  <div class="buttons">
+    <button id="btnJolt">Jolt</button>
+    <button id="btnReset">Reset</button>
+  </div>
+</div>
+
+<div class="hint">drag the cube to grab &amp; throw &nbsp;&middot;&nbsp; drag empty space to orbit &nbsp;&middot;&nbsp; scroll to zoom</div>
+<div class="err" id="err">This playground needs WebGL2.<br>Please try a recent browser.</div>
+
+<script>
+"use strict";
+(() => {
+
+/* ============================== math ============================== */
+
+function mat4Perspective(out, fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  out.fill(0);
+  out[0] = f / aspect; out[5] = f;
+  out[10] = (far + near) * nf; out[11] = -1;
+  out[14] = 2 * far * near * nf;
+  return out;
+}
+
+function mat4LookAt(out, eye, center, up) {
+  let fx = center[0] - eye[0], fy = center[1] - eye[1], fz = center[2] - eye[2];
+  let l = 1 / Math.hypot(fx, fy, fz); fx *= l; fy *= l; fz *= l;
+  let sx = fy * up[2] - fz * up[1], sy = fz * up[0] - fx * up[2], sz = fx * up[1] - fy * up[0];
+  l = 1 / Math.hypot(sx, sy, sz); sx *= l; sy *= l; sz *= l;
+  const ux = sy * fz - sz * fy, uy = sz * fx - sx * fz, uz = sx * fy - sy * fx;
+  out[0] = sx; out[1] = ux; out[2] = -fx; out[3] = 0;
+  out[4] = sy; out[5] = uy; out[6] = -fy; out[7] = 0;
+  out[8] = sz; out[9] = uz; out[10] = -fz; out[11] = 0;
+  out[12] = -(sx * eye[0] + sy * eye[1] + sz * eye[2]);
+  out[13] = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
+  out[14] = fx * eye[0] + fy * eye[1] + fz * eye[2];
+  out[15] = 1;
+  return out;
+}
+
+function mat4Multiply(out, a, b) {
+  for (let c = 0; c < 4; c++) {
+    const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+    out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+    out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+    out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return out;
+}
+
+/* ============================ soft body ============================ */
+/*
+ * A jelly cube is an N×N×N lattice of point masses. Each step:
+ *   1. Verlet integration:  x' = x + (x - x_prev)·damp + g·dt²
+ *   2. Iterative constraint relaxation (position-based dynamics) over
+ *      distance constraints: the 26-neighborhood (structural + shear)
+ *      plus 2-apart axial "bend" constraints that resist sagging.
+ *   3. Ground collision with restitution + friction, applied by
+ *      rewriting x_prev so the implied velocity bounces/damps.
+ */
+
+const N = 6;                       // lattice resolution per axis
+const SP = 0.4;                    // rest spacing -> cube is 2.0 units wide
+const COUNT = N * N * N;
+const DT = 1 / 120;                // fixed physics substep
+const ITER = 6;                    // constraint solver iterations per substep
+
+const pos  = new Float32Array(COUNT * 3);
+const prev = new Float32Array(COUNT * 3);
+const latIdx = (i, j, k) => (i * N + j) * N + k;
+
+const params = { gravity: 16, stiffness: 0.4 };
+
+function resetCube() {
+  // Drop from above with a slight rotation so the landing tumbles.
+  const yaw = 0.55, tilt = 0.30;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const ct = Math.cos(tilt), st = Math.sin(tilt);
+  const h = (N - 1) * SP / 2;
+  for (let i = 0; i < N; i++)
+    for (let j = 0; j < N; j++)
+      for (let k = 0; k < N; k++) {
+        const x = i * SP - h, y = j * SP - h, z = k * SP - h;
+        const x1 = x * ct - y * st, y1 = x * st + y * ct;
+        const x2 = x1 * cy + z * sy, z2 = -x1 * sy + z * cy;
+        const p = latIdx(i, j, k) * 3;
+        pos[p] = x2; pos[p + 1] = y1 + 2.8; pos[p + 2] = z2;
+        prev[p] = pos[p]; prev[p + 1] = pos[p + 1]; prev[p + 2] = pos[p + 2];
+      }
+}
+
+// Build distance constraints.
+const conA = [], conB = [], conR = [];
+{
+  const offsets = [];
+  for (let dx = -1; dx <= 1; dx++)
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dz = -1; dz <= 1; dz++)
+        if (dx > 0 || (dx === 0 && dy > 0) || (dx === 0 && dy === 0 && dz > 0))
+          offsets.push([dx, dy, dz]);           // 13 unique directions
+  offsets.push([2, 0, 0], [0, 2, 0], [0, 0, 2]); // bend constraints
+
+  for (let i = 0; i < N; i++)
+    for (let j = 0; j < N; j++)
+      for (let k = 0; k < N; k++)
+        for (const [dx, dy, dz] of offsets) {
+          const i2 = i + dx, j2 = j + dy, k2 = k + dz;
+          if (i2 >= N || j2 >= N || k2 >= N || i2 < 0 || j2 < 0 || k2 < 0) continue;
+          conA.push(latIdx(i, j, k));
+          conB.push(latIdx(i2, j2, k2));
+          conR.push(SP * Math.hypot(dx, dy, dz));
+        }
+}
+const CA = new Int32Array(conA), CB = new Int32Array(conB), CR = new Float32Array(conR);
+const M = CA.length;
+
+// Drag state: a grabbed particle plus its lattice neighbors, pulled
+// toward a target point that tracks the pointer on a camera-facing plane.
+const drag = { active: false, set: [], target: [0, 0, 0], anchor: [0, 0, 0] };
+
+function integrate(dt) {
+  const g = params.gravity, damp = 0.9965, maxV = 0.6;
+  const gdt2 = -g * dt * dt;
+  for (let p = 0; p < COUNT * 3; p += 3) {
+    let vx = (pos[p] - prev[p]) * damp;
+    let vy = (pos[p + 1] - prev[p + 1]) * damp;
+    let vz = (pos[p + 2] - prev[p + 2]) * damp;
+    const s = Math.hypot(vx, vy, vz);
+    if (s > maxV) { const f = maxV / s; vx *= f; vy *= f; vz *= f; }
+    prev[p] = pos[p]; prev[p + 1] = pos[p + 1]; prev[p + 2] = pos[p + 2];
+    pos[p] += vx;
+    pos[p + 1] += vy + gdt2;
+    pos[p + 2] += vz;
+  }
+}
+
+function applyDrag() {
+  if (!drag.active) return;
+  const [tx, ty, tz] = drag.target;
+  for (const g of drag.set) {
+    const p = g.i * 3;
+    const gx = tx + g.ox, gy = ty + g.oy, gz = tz + g.oz;
+    const s = g.w * 0.5;
+    pos[p]     += (gx - pos[p]) * s;
+    pos[p + 1] += (gy - pos[p + 1]) * s;
+    pos[p + 2] += (gz - pos[p + 2]) * s;
+    // Bleed off some implied velocity so holding still doesn't jitter,
+    // while fast pointer motion still leaves momentum for a throw.
+    const d = 0.3 * g.w;
+    prev[p]     += (pos[p] - prev[p]) * d;
+    prev[p + 1] += (pos[p + 1] - prev[p + 1]) * d;
+    prev[p + 2] += (pos[p + 2] - prev[p + 2]) * d;
+  }
+}
+
+function solveConstraints() {
+  const k = params.stiffness;
+  for (let it = 0; it < ITER; it++) {
+    for (let c = 0; c < M; c++) {
+      const a = CA[c] * 3, b = CB[c] * 3;
+      const dx = pos[b] - pos[a], dy = pos[b + 1] - pos[a + 1], dz = pos[b + 2] - pos[a + 2];
+      const d = Math.hypot(dx, dy, dz);
+      if (d < 1e-9) continue;
+      const f = (d - CR[c]) / d * 0.5 * k;
+      pos[a] += dx * f; pos[a + 1] += dy * f; pos[a + 2] += dz * f;
+      pos[b] -= dx * f; pos[b + 1] -= dy * f; pos[b + 2] -= dz * f;
+    }
+  }
+}
+
+function collide() {
+  const restitution = 0.35, friction = 0.55;
+  for (let p = 0; p < COUNT * 3; p += 3) {
+    // Ground plane y = 0.
+    if (pos[p + 1] < 0) {
+      const vy = pos[p + 1] - prev[p + 1];
+      pos[p + 1] = 0;
+      prev[p + 1] = vy * restitution;                       // next vy = -vy·rest
+      prev[p]     = pos[p]     - (pos[p]     - prev[p])     * friction;
+      prev[p + 2] = pos[p + 2] - (pos[p + 2] - prev[p + 2]) * friction;
+    }
+    // Soft containment so a wild throw drifts back into view.
+    const r = Math.hypot(pos[p], pos[p + 2]);
+    if (r > 8) {
+      const f = (r - 8) * 0.004 / r;
+      pos[p] -= pos[p] * f; pos[p + 2] -= pos[p + 2] * f;
+    }
+    if (pos[p + 1] > 10) pos[p + 1] -= (pos[p + 1] - 10) * 0.01;
+  }
+}
+
+function physicsStep(dt) {
+  integrate(dt);
+  applyDrag();
+  solveConstraints();
+  collide();
+}
+
+/* ======================== surface extraction ======================== */
+
+// Shared-vertex shell of the lattice; smooth normals give the jelly its
+// rounded look. Winding per face is chosen so cross(uDir, vDir) points out.
+const surf = [];
+const surfMap = new Int32Array(COUNT).fill(-1);
+const sv = pi => {
+  if (surfMap[pi] < 0) { surfMap[pi] = surf.length; surf.push(pi); }
+  return surfMap[pi];
+};
+const triList = [];
+{
+  const faces = [
+    [0, N - 1, 1, 2], [0, 0, 2, 1],   // +x, -x
+    [1, N - 1, 2, 0], [1, 0, 0, 2],   // +y, -y
+    [2, N - 1, 0, 1], [2, 0, 1, 0],   // +z, -z
+  ];
+  for (const [ax, val, ua, va] of faces) {
+    const at = (u, v) => {
+      const c = [0, 0, 0];
+      c[ax] = val; c[ua] = u; c[va] = v;
+      return latIdx(c[0], c[1], c[2]);
+    };
+    for (let u = 0; u < N - 1; u++)
+      for (let v = 0; v < N - 1; v++) {
+        const a = sv(at(u, v)), b = sv(at(u + 1, v));
+        const c = sv(at(u + 1, v + 1)), d = sv(at(u, v + 1));
+        triList.push(a, b, c, a, c, d);
+      }
+  }
+}
+const VCOUNT = surf.length;
+const TRIS = new Uint16Array(triList);
+const vertPos = new Float32Array(VCOUNT * 3);
+const vertNrm = new Float32Array(VCOUNT * 3);
+
+function updateSurface() {
+  for (let s = 0; s < VCOUNT; s++) {
+    const p = surf[s] * 3, q = s * 3;
+    vertPos[q] = pos[p]; vertPos[q + 1] = pos[p + 1]; vertPos[q + 2] = pos[p + 2];
+  }
+  vertNrm.fill(0);
+  for (let t = 0; t < TRIS.length; t += 3) {
+    const a = TRIS[t] * 3, b = TRIS[t + 1] * 3, c = TRIS[t + 2] * 3;
+    const e1x = vertPos[b] - vertPos[a], e1y = vertPos[b + 1] - vertPos[a + 1], e1z = vertPos[b + 2] - vertPos[a + 2];
+    const e2x = vertPos[c] - vertPos[a], e2y = vertPos[c + 1] - vertPos[a + 1], e2z = vertPos[c + 2] - vertPos[a + 2];
+    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    vertNrm[a] += nx; vertNrm[a + 1] += ny; vertNrm[a + 2] += nz;
+    vertNrm[b] += nx; vertNrm[b + 1] += ny; vertNrm[b + 2] += nz;
+    vertNrm[c] += nx; vertNrm[c + 1] += ny; vertNrm[c + 2] += nz;
+  }
+}
+
+/* ============================ rendering ============================ */
+
+const canvas = document.getElementById("gl");
+const gl = canvas.getContext("webgl2", { antialias: true, stencil: true });
+if (!gl) {
+  document.getElementById("err").style.display = "grid";
+  throw new Error("WebGL2 unavailable");
+}
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+    throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function program(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+    throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+const meshProg = program(`#version 300 es
+  in vec3 aPos; in vec3 aNrm;
+  uniform mat4 uVP;
+  out vec3 vNrm; out vec3 vWorld;
+  void main() {
+    vNrm = aNrm; vWorld = aPos;
+    gl_Position = uVP * vec4(aPos, 1.0);
+  }`, `#version 300 es
+  precision highp float;
+  in vec3 vNrm; in vec3 vWorld;
+  uniform vec3 uEye;
+  out vec4 outColor;
+  void main() {
+    vec3 n = normalize(vNrm);
+    vec3 v = normalize(uEye - vWorld);
+    vec3 l1 = normalize(vec3(0.5, 0.9, 0.35));
+    vec3 l2 = normalize(vec3(-0.6, 0.25, -0.5));
+    float d1 = max(dot(n, l1), 0.0);
+    float d2 = max(dot(n, l2), 0.0);
+    vec3 base = vec3(0.10, 0.68, 0.44);
+    vec3 deep = vec3(0.015, 0.22, 0.16);
+    vec3 col = mix(deep, base, 0.25 + 0.75 * d1) + vec3(0.04, 0.10, 0.09) * d2;
+    float spec = pow(max(dot(n, normalize(l1 + v)), 0.0), 60.0);
+    float fres = pow(1.0 - max(dot(n, v), 0.0), 2.5);
+    col += vec3(0.9, 1.0, 0.95) * spec * 0.55;
+    col += vec3(0.35, 0.95, 0.7) * fres * 0.35;
+    outColor = vec4(col, 1.0);
+  }`);
+
+const groundProg = program(`#version 300 es
+  in vec2 aPos;
+  uniform mat4 uVP;
+  out vec2 vXZ;
+  void main() {
+    vXZ = aPos;
+    gl_Position = uVP * vec4(aPos.x, 0.0, aPos.y, 1.0);
+  }`, `#version 300 es
+  precision highp float;
+  in vec2 vXZ;
+  out vec4 outColor;
+  float gridLine(vec2 q) {
+    vec2 g = abs(fract(q - 0.5) - 0.5) / fwidth(q);
+    return 1.0 - min(min(g.x, g.y), 1.0);
+  }
+  void main() {
+    float minor = gridLine(vXZ / 0.5) * 0.20;
+    float major = gridLine(vXZ / 2.5) * 0.38;
+    vec3 col = vec3(0.075, 0.10, 0.14);
+    col = mix(col, vec3(0.28, 0.55, 0.50), max(minor, major));
+    float fade = smoothstep(17.0, 5.0, length(vXZ));
+    outColor = vec4(col, fade);
+  }`);
+
+const shadowProg = program(`#version 300 es
+  in vec3 aPos;
+  uniform mat4 uVP;
+  out float vA;
+  void main() {
+    vA = clamp(1.15 - aPos.y * 0.22, 0.0, 1.0);
+    gl_Position = uVP * vec4(aPos.x, 0.02, aPos.z, 1.0);
+  }`, `#version 300 es
+  precision highp float;
+  in float vA;
+  out vec4 outColor;
+  void main() { outColor = vec4(0.0, 0.0, 0.0, 0.34 * vA); }`);
+
+const uMeshVP = gl.getUniformLocation(meshProg, "uVP");
+const uMeshEye = gl.getUniformLocation(meshProg, "uEye");
+const uGroundVP = gl.getUniformLocation(groundProg, "uVP");
+const uShadowVP = gl.getUniformLocation(shadowProg, "uVP");
+
+// Cube VAO (positions + normals, dynamic) and shadow VAO (positions only).
+const posBuf = gl.createBuffer();
+const nrmBuf = gl.createBuffer();
+const idxBuf = gl.createBuffer();
+
+const meshVAO = gl.createVertexArray();
+gl.bindVertexArray(meshVAO);
+gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+gl.bufferData(gl.ARRAY_BUFFER, vertPos.byteLength, gl.DYNAMIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+gl.bindBuffer(gl.ARRAY_BUFFER, nrmBuf);
+gl.bufferData(gl.ARRAY_BUFFER, vertNrm.byteLength, gl.DYNAMIC_DRAW);
+gl.enableVertexAttribArray(1);
+gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, TRIS, gl.STATIC_DRAW);
+
+const shadowVAO = gl.createVertexArray();
+gl.bindVertexArray(shadowVAO);
+gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+
+const groundVAO = gl.createVertexArray();
+gl.bindVertexArray(groundVAO);
+const groundBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, groundBuf);
+const G = 20;
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-G, -G, G, -G, G, G, -G, -G, G, G, -G, G]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindVertexArray(null);
+
+/* ============================== camera ============================== */
+
+const cam = { yaw: 0.7, pitch: 0.34, dist: 6.6, target: [0, 1.05, 0], fov: Math.PI / 4 };
+const eye = [0, 0, 0];
+const proj = new Float32Array(16), view = new Float32Array(16), vp = new Float32Array(16);
+
+function updateCamera() {
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  eye[0] = cam.target[0] + cam.dist * cp * Math.sin(cam.yaw);
+  eye[1] = cam.target[1] + cam.dist * sp;
+  eye[2] = cam.target[2] + cam.dist * cp * Math.cos(cam.yaw);
+  mat4Perspective(proj, cam.fov, canvas.width / canvas.height, 0.1, 100);
+  mat4LookAt(view, eye, cam.target, [0, 1, 0]);
+  mat4Multiply(vp, proj, view);
+}
+
+function cameraBasis() {
+  let fx = cam.target[0] - eye[0], fy = cam.target[1] - eye[1], fz = cam.target[2] - eye[2];
+  let l = 1 / Math.hypot(fx, fy, fz); fx *= l; fy *= l; fz *= l;
+  // right = normalize(cross(fwd, worldUp)); up = cross(right, fwd)
+  let rx = -fz, rz = fx;
+  l = 1 / Math.hypot(rx, rz); rx *= l; rz *= l;
+  const upx = -rz * fy, upy = rz * fx - rx * fz, upz = rx * fy;
+  return { f: [fx, fy, fz], r: [rx, 0, rz], u: [upx, upy, upz] };
+}
+
+function rayFromScreen(cx, cy) {
+  const rect = canvas.getBoundingClientRect();
+  const ndcX = ((cx - rect.left) / rect.width) * 2 - 1;
+  const ndcY = -(((cy - rect.top) / rect.height) * 2 - 1);
+  const { f, r, u } = cameraBasis();
+  const th = Math.tan(cam.fov / 2);
+  const aspect = canvas.width / canvas.height;
+  let dx = f[0] + r[0] * ndcX * th * aspect + u[0] * ndcY * th;
+  let dy = f[1] + r[1] * ndcX * th * aspect + u[1] * ndcY * th;
+  let dz = f[2] + r[2] * ndcX * th * aspect + u[2] * ndcY * th;
+  const l = 1 / Math.hypot(dx, dy, dz);
+  return { o: [eye[0], eye[1], eye[2]], d: [dx * l, dy * l, dz * l] };
+}
+
+/* ============================ interaction ============================ */
+
+function pickParticle(ray) {
+  const [ox, oy, oz] = ray.o, [dx, dy, dz] = ray.d;
+  let best = -1, bestT = Infinity;
+  for (let i = 0; i < COUNT; i++) {
+    const p = i * 3;
+    const rx = pos[p] - ox, ry = pos[p + 1] - oy, rz = pos[p + 2] - oz;
+    const t = rx * dx + ry * dy + rz * dz;
+    if (t < 0.3 || t > 50 || t >= bestT) continue;
+    const cx = ox + dx * t - pos[p], cy = oy + dy * t - pos[p + 1], cz = oz + dz * t - pos[p + 2];
+    if (cx * cx + cy * cy + cz * cz < 0.42 * 0.42) { best = i; bestT = t; }
+  }
+  return best;
+}
+
+function startDrag(gi, ray) {
+  const gp = gi * 3;
+  drag.anchor = [pos[gp], pos[gp + 1], pos[gp + 2]];
+  drag.target = drag.anchor.slice();
+  drag.set = [];
+  const gi3 = Math.floor(gi / (N * N)), gj = Math.floor(gi / N) % N, gk = gi % N;
+  for (let di = -1; di <= 1; di++)
+    for (let dj = -1; dj <= 1; dj++)
+      for (let dk = -1; dk <= 1; dk++) {
+        const i = gi3 + di, j = gj + dj, k = gk + dk;
+        if (i < 0 || j < 0 || k < 0 || i >= N || j >= N || k >= N) continue;
+        const ni = latIdx(i, j, k), np = ni * 3;
+        drag.set.push({
+          i: ni,
+          w: ni === gi ? 1 : 0.45,
+          ox: pos[np] - pos[gp], oy: pos[np + 1] - pos[gp + 1], oz: pos[np + 2] - pos[gp + 2],
+        });
+      }
+  drag.active = true;
+  canvas.classList.add("dragging");
+}
+
+function moveDrag(ray) {
+  // Intersect pointer ray with the camera-facing plane through the anchor.
+  const { f } = cameraBasis();
+  const denom = ray.d[0] * f[0] + ray.d[1] * f[1] + ray.d[2] * f[2];
+  if (Math.abs(denom) < 1e-6) return;
+  const t = ((drag.anchor[0] - ray.o[0]) * f[0] +
+             (drag.anchor[1] - ray.o[1]) * f[1] +
+             (drag.anchor[2] - ray.o[2]) * f[2]) / denom;
+  if (t < 0.1) return;
+  drag.target[0] = ray.o[0] + ray.d[0] * t;
+  drag.target[1] = Math.max(0.15, ray.o[1] + ray.d[1] * t);
+  drag.target[2] = ray.o[2] + ray.d[2] * t;
+}
+
+function endDrag() {
+  drag.active = false;
+  drag.set = [];
+  canvas.classList.remove("dragging");
+}
+
+const pointers = new Map();
+let mode = null;               // "drag" | "orbit" | "pinch"
+let pinchStart = 0, pinchDist0 = 0;
+
+canvas.addEventListener("pointerdown", e => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    endDrag();
+    const [a, b] = [...pointers.values()];
+    pinchStart = Math.hypot(a.x - b.x, a.y - b.y);
+    pinchDist0 = cam.dist;
+    mode = "pinch";
+    return;
+  }
+  const ray = rayFromScreen(e.clientX, e.clientY);
+  const hit = pickParticle(ray);
+  if (hit >= 0) { startDrag(hit, ray); mode = "drag"; }
+  else mode = "orbit";
+});
+
+canvas.addEventListener("pointermove", e => {
+  const pt = pointers.get(e.pointerId);
+  if (!pt) return;
+  const dx = e.clientX - pt.x, dy = e.clientY - pt.y;
+  pt.x = e.clientX; pt.y = e.clientY;
+  if (mode === "pinch" && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (d > 1) cam.dist = Math.min(15, Math.max(3, pinchDist0 * pinchStart / d));
+  } else if (mode === "drag") {
+    moveDrag(rayFromScreen(e.clientX, e.clientY));
+  } else if (mode === "orbit") {
+    cam.yaw -= dx * 0.005;
+    cam.pitch = Math.min(1.35, Math.max(-0.05, cam.pitch + dy * 0.005));
+  }
+});
+
+function releasePointer(e) {
+  pointers.delete(e.pointerId);
+  if (mode === "drag") endDrag();
+  if (pointers.size === 0) mode = null;
+}
+canvas.addEventListener("pointerup", releasePointer);
+canvas.addEventListener("pointercancel", releasePointer);
+
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  cam.dist = Math.min(15, Math.max(3, cam.dist * Math.exp(e.deltaY * 0.0012)));
+}, { passive: false });
+
+/* =============================== UI =============================== */
+
+const gravSlider = document.getElementById("grav");
+const stiffSlider = document.getElementById("stiff");
+const gravVal = document.getElementById("gravVal");
+const stiffVal = document.getElementById("stiffVal");
+
+function syncUI() {
+  params.gravity = +gravSlider.value;
+  const s = +stiffSlider.value / 100;
+  params.stiffness = 0.02 + 0.88 * Math.pow(s, 1.6);
+  gravVal.textContent = params.gravity.toFixed(1) + " m/s²";
+  stiffVal.textContent = stiffSlider.value + "%";
+}
+gravSlider.addEventListener("input", syncUI);
+stiffSlider.addEventListener("input", syncUI);
+syncUI();
+
+document.getElementById("btnReset").addEventListener("click", () => { endDrag(); resetCube(); });
+document.getElementById("btnJolt").addEventListener("click", () => {
+  // Kick: upward impulse with a random tilt, written into prev positions.
+  const ax = (Math.random() - 0.5) * 0.10, az = (Math.random() - 0.5) * 0.10;
+  let cx = 0, cz = 0;
+  for (let p = 0; p < COUNT * 3; p += 3) { cx += pos[p]; cz += pos[p + 2]; }
+  cx /= COUNT; cz /= COUNT;
+  for (let p = 0; p < COUNT * 3; p += 3) {
+    prev[p + 1] += 0.14 + Math.random() * 0.03 + (pos[p] - cx) * ax + (pos[p + 2] - cz) * az;
+  }
+});
+
+/* ============================ main loop ============================ */
+
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+    gl.viewport(0, 0, w, h);
+  }
+}
+
+resetCube();
+let last = performance.now(), acc = 0;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  acc += Math.min(0.05, (now - last) / 1000);
+  last = now;
+  let steps = 0;
+  while (acc >= DT && steps < 5) { physicsStep(DT); acc -= DT; steps++; }
+  if (steps === 5) acc = 0;
+
+  resize();
+  updateCamera();
+  updateSurface();
+
+  gl.clearColor(0.051, 0.067, 0.09, 1);
+  gl.clearStencil(0);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+
+  // Ground.
+  gl.disable(gl.CULL_FACE);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(groundProg);
+  gl.uniformMatrix4fv(uGroundVP, false, vp);
+  gl.bindVertexArray(groundVAO);
+  gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+  // Blob shadow: stencil keeps overlapping flattened triangles from
+  // double-darkening.
+  gl.depthMask(false);
+  gl.enable(gl.STENCIL_TEST);
+  gl.stencilFunc(gl.EQUAL, 0, 0xff);
+  gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+  gl.useProgram(shadowProg);
+  gl.uniformMatrix4fv(uShadowVP, false, vp);
+  gl.bindVertexArray(shadowVAO);
+  gl.drawElements(gl.TRIANGLES, TRIS.length, gl.UNSIGNED_SHORT, 0);
+  gl.disable(gl.STENCIL_TEST);
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+
+  // Jelly cube.
+  gl.enable(gl.CULL_FACE);
+  gl.cullFace(gl.BACK);
+  gl.useProgram(meshProg);
+  gl.uniformMatrix4fv(uMeshVP, false, vp);
+  gl.uniform3f(uMeshEye, eye[0], eye[1], eye[2]);
+  gl.bindVertexArray(meshVAO);
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertPos);
+  gl.bindBuffer(gl.ARRAY_BUFFER, nrmBuf);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertNrm);
+  gl.drawElements(gl.TRIANGLES, TRIS.length, gl.UNSIGNED_SHORT, 0);
+  gl.bindVertexArray(null);
+}
+requestAnimationFrame(frame);
+
+/* Debug hook for automated testing. */
+window.__jelly = {
+  N, COUNT, constraints: M, pos, prev, params, cam, drag,
+  centroid() {
+    let x = 0, y = 0, z = 0;
+    for (let p = 0; p < COUNT * 3; p += 3) { x += pos[p]; y += pos[p + 1]; z += pos[p + 2]; }
+    return [x / COUNT, y / COUNT, z / COUNT];
+  },
+  maxSpeed() {
+    let m = 0;
+    for (let p = 0; p < COUNT * 3; p += 3)
+      m = Math.max(m, Math.hypot(pos[p] - prev[p], pos[p + 1] - prev[p + 1], pos[p + 2] - prev[p + 2]));
+    return m;
+  },
+  screenPoint(wx, wy, wz) {
+    const cx = vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12];
+    const cy = vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13];
+    const cw = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
+    const rect = canvas.getBoundingClientRect();
+    return [rect.left + (cx / cw * 0.5 + 0.5) * rect.width,
+            rect.top + (-cy / cw * 0.5 + 0.5) * rect.height];
+  },
+};
+
+})();
+</script>
+</body>
+</html>
