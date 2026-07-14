@@ -62,3 +62,7 @@ venv/
 
 # Node.js npm debug log
 npm-debug.log*
+
+# LLM memory chat app (Node)
+app/node_modules/
+app/.env

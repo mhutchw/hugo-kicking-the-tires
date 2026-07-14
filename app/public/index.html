@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LLM Memory Chat</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- Tab bar across the TOP (not a sidebar). Max 3 chats. -->
+      <header class="tabbar">
+        <div class="tabs" id="tabs"><!-- tabs injected by app.js --></div>
+        <button
+          class="new-tab"
+          id="new-tab"
+          title="New chat (max 3)"
+          aria-label="New chat"
+        >
+          +
+        </button>
+        <div class="spacer"></div>
+        <button class="settings-btn" id="settings-btn" title="Settings">
+          &#9881; Settings
+        </button>
+      </header>
+
+      <!-- The active chat's messages render here. -->
+      <main class="messages" id="messages"></main>
+
+      <!-- Input row. -->
+      <footer class="composer">
+        <textarea
+          id="input"
+          rows="1"
+          placeholder="Send a message…  (Enter to send, Shift+Enter for newline)"
+        ></textarea>
+        <button id="send" class="send">Send</button>
+      </footer>
+    </div>
+
+    <!-- Settings modal: the shared system prompt fed into EVERY request. -->
+    <div class="modal-overlay" id="settings-overlay" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <h2 id="settings-title">Settings</h2>
+        <p class="modal-help">
+          This system prompt is sent with <strong>every</strong> message in
+          <strong>every</strong> chat. Use it to set the style, tone, or persona
+          of the replies.
+        </p>
+        <textarea
+          id="system-prompt"
+          rows="6"
+          placeholder="e.g. Reply concisely, in a friendly tone. Always end with a short summary."
+        ></textarea>
+        <div class="modal-actions">
+          <button id="settings-cancel" class="secondary">Cancel</button>
+          <button id="settings-save" class="primary">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>
