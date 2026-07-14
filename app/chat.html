@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LLM Memory Chat (no-install)</title>
+    <!--
+      SINGLE-FILE, ZERO-INSTALL version of the memory chat.
+
+      There is no server and nothing to install. This page calls the Anthropic
+      API directly from your browser, using the special header
+      `anthropic-dangerous-direct-browser-access: true` that lets browser code
+      talk to the API. Your API key is stored only in this browser (localStorage)
+      and is sent straight to Anthropic — fine for a personal tool on your own
+      machine.
+
+      THE LEARNING IDEA is unchanged: the model has no memory. Each chat tab
+      keeps its own history and we resend that whole history on every request.
+      That resend IS the memory.
+
+      To use: double-click this file to open it, click "Settings", paste your
+      Anthropic API key, and start chatting.
+    -->
+    <style>
+      :root {
+        --bg: #ffffff;
+        --panel: #f7f7f8;
+        --border: #e3e3e6;
+        --text: #1f2023;
+        --muted: #6b6f76;
+        --accent: #c8643c;
+        --accent-text: #ffffff;
+        --user-bubble: #eef1f4;
+        --assistant-bubble: #ffffff;
+        --error: #c0392b;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #1c1d20;
+          --panel: #252629;
+          --border: #383a3f;
+          --text: #ececed;
+          --muted: #9a9ea6;
+          --accent: #d9744a;
+          --accent-text: #ffffff;
+          --user-bubble: #2f3136;
+          --assistant-bubble: #252629;
+          --error: #ee8877;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          Helvetica, Arial, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        font-size: 15px;
+        line-height: 1.5;
+      }
+      .app {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        max-width: 860px;
+        margin: 0 auto;
+        border-left: 1px solid var(--border);
+        border-right: 1px solid var(--border);
+      }
+      .tabbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--border);
+        background: var(--panel);
+      }
+      .tabs { display: flex; gap: 6px; overflow-x: auto; }
+      .tab {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg);
+        color: var(--muted);
+        cursor: pointer;
+        white-space: nowrap;
+        font-size: 13px;
+        max-width: 180px;
+      }
+      .tab.active { color: var(--text); border-color: var(--accent); font-weight: 600; }
+      .tab .tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tab .close {
+        border: none; background: transparent; color: var(--muted);
+        cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px;
+      }
+      .tab .close:hover { color: var(--error); }
+      .new-tab {
+        border: 1px solid var(--border); background: var(--bg); color: var(--text);
+        border-radius: 8px; width: 32px; height: 32px; font-size: 18px;
+        cursor: pointer; flex: none;
+      }
+      .new-tab:disabled { opacity: 0.4; cursor: not-allowed; }
+      .spacer { flex: 1; }
+      .settings-btn {
+        border: 1px solid var(--border); background: var(--bg); color: var(--text);
+        border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px; flex: none;
+      }
+      .messages {
+        flex: 1; overflow-y: auto; padding: 20px 16px;
+        display: flex; flex-direction: column; gap: 14px;
+      }
+      .msg {
+        max-width: 80%; padding: 10px 14px; border-radius: 12px;
+        white-space: pre-wrap; word-wrap: break-word;
+      }
+      .msg.user { align-self: flex-end; background: var(--user-bubble); }
+      .msg.assistant {
+        align-self: flex-start; background: var(--assistant-bubble);
+        border: 1px solid var(--border);
+      }
+      .msg.error {
+        align-self: flex-start; background: transparent;
+        border: 1px solid var(--error); color: var(--error);
+      }
+      .msg.thinking { align-self: flex-start; color: var(--muted); font-style: italic; }
+      .empty-hint { margin: auto; color: var(--muted); text-align: center; max-width: 460px; }
+      .composer {
+        display: flex; gap: 8px; padding: 12px;
+        border-top: 1px solid var(--border); background: var(--panel);
+      }
+      .composer textarea {
+        flex: 1; resize: none; border: 1px solid var(--border); border-radius: 10px;
+        padding: 10px 12px; font: inherit; background: var(--bg); color: var(--text);
+        max-height: 160px; overflow-y: auto;
+      }
+      .composer textarea:focus { outline: none; border-color: var(--accent); }
+      .send {
+        border: none; background: var(--accent); color: var(--accent-text);
+        border-radius: 10px; padding: 0 18px; font-weight: 600; cursor: pointer;
+      }
+      .send:disabled { opacity: 0.5; cursor: not-allowed; }
+      .modal-overlay {
+        position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
+        display: flex; align-items: center; justify-content: center; padding: 16px;
+      }
+      .modal-overlay[hidden] { display: none; }
+      .modal {
+        background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+        padding: 20px; width: 100%; max-width: 520px;
+      }
+      .modal h2 { margin: 0 0 6px; font-size: 18px; }
+      .modal label { display: block; font-weight: 600; margin: 14px 0 4px; font-size: 13px; }
+      .modal-help { margin: 0 0 4px; color: var(--muted); font-size: 13px; }
+      .modal input, .modal textarea {
+        width: 100%; resize: vertical; border: 1px solid var(--border);
+        border-radius: 10px; padding: 10px 12px; font: inherit;
+        background: var(--panel); color: var(--text);
+      }
+      .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+      .modal-actions button {
+        border-radius: 8px; padding: 8px 16px; cursor: pointer; font: inherit;
+        border: 1px solid var(--border);
+      }
+      .modal-actions .primary {
+        background: var(--accent); color: var(--accent-text);
+        border-color: var(--accent); font-weight: 600;
+      }
+      .modal-actions .secondary { background: var(--bg); color: var(--text); }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="tabbar">
+        <div class="tabs" id="tabs"></div>
+        <button class="new-tab" id="new-tab" title="New chat (max 3)" aria-label="New chat">+</button>
+        <div class="spacer"></div>
+        <button class="settings-btn" id="settings-btn" title="Settings">&#9881; Settings</button>
+      </header>
+      <main class="messages" id="messages"></main>
+      <footer class="composer">
+        <textarea id="input" rows="1"
+          placeholder="Send a message…  (Enter to send, Shift+Enter for newline)"></textarea>
+        <button id="send" class="send">Send</button>
+      </footer>
+    </div>
+
+    <div class="modal-overlay" id="settings-overlay" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <h2 id="settings-title">Settings</h2>
+
+        <label for="api-key">Anthropic API key</label>
+        <p class="modal-help">
+          Stored only in this browser. Get one at console.anthropic.com → API Keys.
+        </p>
+        <input id="api-key" type="password" placeholder="sk-ant-..." autocomplete="off" />
+
+        <label for="system-prompt">System prompt (style / persona)</label>
+        <p class="modal-help">Sent with every message in every chat.</p>
+        <textarea id="system-prompt" rows="4"
+          placeholder="e.g. Reply concisely and in a friendly tone."></textarea>
+
+        <div class="modal-actions">
+          <button id="settings-cancel" class="secondary">Cancel</button>
+          <button id="settings-save" class="primary">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      // ---- The learning idea (unchanged) --------------------------------
+      // The model has no memory. Each tab keeps its own `messages` array and we
+      // resend that WHOLE array on every request. That resend is the memory.
+      // New tab = fresh empty array = the model starts clean.
+
+      const MAX_CHATS = 3;
+      const STORAGE_KEY = "llm-memory-chat/state-standalone";
+      const MODEL = "claude-haiku-4-5"; // cheapest active Claude model
+      const MAX_TOKENS = 1024;
+
+      let state = { chats: [], activeChatId: null, systemPrompt: "", apiKey: "" };
+      let sending = false;
+
+      function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+      function load() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && Array.isArray(parsed.chats)) state = parsed;
+          }
+        } catch (_) {}
+        if (state.chats.length === 0) newChat();
+        if (!state.chats.some((c) => c.id === state.activeChatId)) {
+          state.activeChatId = state.chats[0].id;
+        }
+      }
+
+      function newChat() {
+        if (state.chats.length >= MAX_CHATS) return;
+        const id = "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+        state.chats.push({ id, title: "Chat " + (state.chats.length + 1), messages: [] });
+        state.activeChatId = id;
+        save();
+        render();
+      }
+      function closeChat(id) {
+        state.chats = state.chats.filter((c) => c.id !== id);
+        if (state.chats.length === 0) { newChat(); return; }
+        if (state.activeChatId === id) state.activeChatId = state.chats[0].id;
+        save();
+        render();
+      }
+      function activeChat() { return state.chats.find((c) => c.id === state.activeChatId); }
+
+      const tabsEl = document.getElementById("tabs");
+      const newTabBtn = document.getElementById("new-tab");
+      const messagesEl = document.getElementById("messages");
+      const inputEl = document.getElementById("input");
+      const sendBtn = document.getElementById("send");
+
+      function renderTabs() {
+        tabsEl.innerHTML = "";
+        for (const chat of state.chats) {
+          const tab = document.createElement("div");
+          tab.className = "tab" + (chat.id === state.activeChatId ? " active" : "");
+          tab.onclick = () => { state.activeChatId = chat.id; save(); render(); };
+          const title = document.createElement("span");
+          title.className = "tab-title";
+          title.textContent = chat.title;
+          tab.appendChild(title);
+          const close = document.createElement("button");
+          close.className = "close";
+          close.textContent = "×";
+          close.title = "Close chat";
+          close.onclick = (e) => { e.stopPropagation(); closeChat(chat.id); };
+          tab.appendChild(close);
+          tabsEl.appendChild(tab);
+        }
+        newTabBtn.disabled = state.chats.length >= MAX_CHATS;
+      }
+
+      function renderMessages() {
+        messagesEl.innerHTML = "";
+        const chat = activeChat();
+        if (!chat.messages.length) {
+          const hint = document.createElement("div");
+          hint.className = "empty-hint";
+          hint.textContent = state.apiKey
+            ? "New chat. Everything you say here builds this tab's memory — each reply sees all earlier messages in this tab, but nothing from the other tabs."
+            : "Click ⚙ Settings and paste your Anthropic API key to start.";
+          messagesEl.appendChild(hint);
+          return;
+        }
+        for (const m of chat.messages) {
+          const el = document.createElement("div");
+          el.className = m._error ? "msg error" : "msg " + (m.role === "user" ? "user" : "assistant");
+          el.textContent = m.content;
+          messagesEl.appendChild(el);
+        }
+        if (sending) {
+          const el = document.createElement("div");
+          el.className = "msg thinking";
+          el.textContent = "thinking…";
+          messagesEl.appendChild(el);
+        }
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      }
+
+      function render() {
+        renderTabs();
+        renderMessages();
+        sendBtn.disabled = sending;
+      }
+
+      async function send() {
+        if (sending) return;
+        const text = inputEl.value.trim();
+        if (!text) return;
+
+        if (!state.apiKey) {
+          openSettings();
+          return;
+        }
+
+        const chat = activeChat();
+        chat.messages.push({ role: "user", content: text });
+        if (chat.messages.filter((m) => m.role === "user").length === 1) {
+          chat.title = text.slice(0, 24) + (text.length > 24 ? "…" : "");
+        }
+        inputEl.value = "";
+        autoGrow();
+        sending = true;
+        save();
+        render();
+
+        try {
+          // Resend this tab's FULL history (minus any error bubbles) + the
+          // shared system prompt. This is the memory mechanism.
+          const history = chat.messages
+            .filter((m) => !m._error)
+            .map((m) => ({ role: m.role, content: m.content }));
+
+          const body = { model: MODEL, max_tokens: MAX_TOKENS, messages: history };
+          if (state.systemPrompt && state.systemPrompt.trim()) {
+            body.system = state.systemPrompt;
+          }
+
+          const res = await fetch("https://api.anthropic.com/v1/messages", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-api-key": state.apiKey,
+              "anthropic-version": "2023-06-01",
+              // This header is what lets the browser call the API directly.
+              "anthropic-dangerous-direct-browser-access": "true",
+            },
+            body: JSON.stringify(body),
+          });
+
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error((data && data.error && data.error.message) || ("HTTP " + res.status));
+          }
+
+          const replyText = (data.content || [])
+            .filter((b) => b.type === "text")
+            .map((b) => b.text)
+            .join("");
+
+          chat.messages.push({ role: "assistant", content: replyText });
+        } catch (err) {
+          chat.messages.push({
+            role: "assistant",
+            content: "Error: " + (err.message || "something went wrong"),
+            _error: true,
+          });
+        } finally {
+          sending = false;
+          save();
+          render();
+        }
+      }
+
+      function autoGrow() {
+        inputEl.style.height = "auto";
+        inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
+      }
+      inputEl.addEventListener("input", autoGrow);
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+      });
+      sendBtn.addEventListener("click", send);
+      newTabBtn.addEventListener("click", newChat);
+
+      // ---- Settings modal (API key + system prompt) ---------------------
+      const settingsOverlay = document.getElementById("settings-overlay");
+      const settingsBtn = document.getElementById("settings-btn");
+      const apiKeyInput = document.getElementById("api-key");
+      const systemPromptInput = document.getElementById("system-prompt");
+      const settingsSave = document.getElementById("settings-save");
+      const settingsCancel = document.getElementById("settings-cancel");
+
+      function openSettings() {
+        apiKeyInput.value = state.apiKey;
+        systemPromptInput.value = state.systemPrompt;
+        settingsOverlay.hidden = false;
+      }
+      settingsBtn.addEventListener("click", openSettings);
+      settingsCancel.addEventListener("click", () => { settingsOverlay.hidden = true; });
+      settingsSave.addEventListener("click", () => {
+        state.apiKey = apiKeyInput.value.trim();
+        state.systemPrompt = systemPromptInput.value;
+        save();
+        settingsOverlay.hidden = true;
+        render();
+      });
+      settingsOverlay.addEventListener("click", (e) => {
+        if (e.target === settingsOverlay) settingsOverlay.hidden = true;
+      });
+
+      load();
+      render();
+    </script>
+  </body>
+</html>
